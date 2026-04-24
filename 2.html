@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="en">
+	<head>
+		<title>Three.js - PW2 - Exercise 2</title>
+		<meta charset="utf-8">
+		<meta name="viewport" content="width=device-width, user-scalable=no, minimum-scale=1.0, maximum-scale=1.0">
+		<style>
+			body {
+				background-color: #ccc;
+				color: #000;
+				margin: 0;          /* Removes the default 8px margin */
+        		padding: 0;         /* Ensures no internal spacing */
+        		overflow: hidden;
+			}
+
+			a {
+				color: #f00;
+			}
+		</style>
+	</head>
+
+	<body>
+		
+		<script type="x-shader/x-vertex" id="basicvertexshader">
+			varying vec2 vUv;
+			uniform float scaleElevation; 
+			uniform sampler2D tex;
+
+			uniform sampler2D elevationMap; // The pre-calculated height map
+
+			void main() {
+				vUv = uv;
+				// We only need the Red channel since it's a grayscale data texture
+				float h = texture2D(elevationMap, vUv).r;
+				
+				vec3 tmp = position;
+				tmp.z += h * scaleElevation;
+				
+				gl_Position = projectionMatrix * modelViewMatrix * vec4(tmp, 1.0);
+			}
+		</script>
+
+		<script type="x-shader/x-fragment" id="basicfragmentshader">
+			varying vec2 vUv;
+			uniform sampler2D tex;
+
+			void main() {
+				vec3 color = texture2D ( tex, vUv ).rgb;
+				gl_FragColor.rgb = color;
+				gl_FragColor.a = 1.0;
+			}
+		</script>
+
+		<script async src="https://unpkg.com/es-module-shims@1.3.6/dist/es-module-shims.js"></script>
+		<script type="importmap">
+		  {
+			"imports": {
+			  "three": "https://unpkg.com/three@0.183.0/build/three.module.js",
+			  "three/addons/": "https://unpkg.com/three@0.183.0/examples/jsm/",
+			  "three/addons/libs/lil-gui": "https://unpkg.com/three@0.182.0/examples/jsm/libs/lil-gui.module.min.js",
+			  "./functions.js": "./functions.js"
+			}
+		  }
+		</script>
+
+	  <script type="module">
+		import * as THREE from 'three';
+		import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+		import { BoxLineGeometry } from 'three/addons/geometries/BoxLineGeometry.js';
+		import { GUI } from 'three/addons/libs/lil-gui.module.min.js';
+		import { elevation_RGB, elevation_HSV, elevation_CIEXYZ, elevation_CIExyY, elevation_CIELAB, elevation_CIELCH, createGUI2, video_plane } from "./functions.js";
+
+			let camera, controls, scene, renderer;
+            let texture_img, room;
+
+			let plane;
+
+			//video variables
+			var videoObj;
+			let currentMode = 0;
+			let currentChannel = 0; // which channel to use for elevation
+			let currentSource = 0; // 0 for Image, 1 for Video
+			let videoCanvas, videoCtx;
+
+			let shaderMaterial;
+			let elevationPlane = null; //variable to track the active visualization
+
+			let imageData = {
+				pixelData: null,
+				width: 0,
+				height: 0
+			};
+
+			init();
+			animate();
+
+			function init() {
+				console.log ( THREE.REVISION );
+				scene = new THREE.Scene();
+				scene.background = new THREE.Color( 0x373737 );
+
+				camera = new THREE.PerspectiveCamera( 60, window.innerWidth / window.innerHeight, 0.1, 50 );
+				camera.position.set( 2, 8, 2 );
+				camera.up.set( 0, 0, 1 );
+
+				var light = new THREE.DirectionalLight( 0x888888, 1, 10, 1 );
+				light.position.set( 10, 7, 5 );
+				scene.add( light );
+
+				room = new THREE.LineSegments(
+					new BoxLineGeometry( 20, 20, 10, 20, 20, 10 ),
+					new THREE.LineBasicMaterial( { color: 0x808080 } )
+				);
+				scene.add( room );
+
+				var geometry = new THREE.BoxGeometry( 5, 5, .5, 10, 10, 2 );
+				var material = new THREE.MeshStandardMaterial( { roughness: 1.0, metalness: 0.0 } );
+                var base = new THREE.Mesh( geometry, material );
+                base.position.z = -2;
+				scene.add( base );
+
+                const loader = new THREE.TextureLoader();
+                loader.load( 'fox.jpeg', function ( texture ) 
+				//loader.load( 'rgb.png', function ( texture ) 
+                {
+					texture_img = texture; //store the loaded texture in the outer scope
+					const img = texture.image;
+
+					const canvas = document.createElement('canvas');
+					canvas.width = img.width;
+					canvas.height = img.height;
+					const ctx = canvas.getContext('2d');
+
+					ctx.drawImage(img, 0, 0);
+
+					const discret = 2;
+
+					//store data in our state object
+					imageData.pixelData = ctx.getImageData(0, 0, img.width, img.height).data;
+					imageData.width = img.width;
+					imageData.height = img.height;
+
+					var scale = 4.0;
+                    var factor = texture.image.height/texture.image.width;
+                    var planeGeometry = new THREE.PlaneGeometry( scale, scale*factor, texture.image.width/discret, texture.image.height/discret );  
+
+					var basicMaterial = new THREE.MeshBasicMaterial ( { map: texture } );
+                    plane = new THREE.Mesh( planeGeometry, basicMaterial);
+                    plane.material.side = THREE.DoubleSide;
+                    plane.position.z = -1.6;
+                    plane.rotation.z = Math.PI;
+
+                    scene.add(plane);
+
+					//initial draw
+					updateVisualization();
+                });
+
+				//pass the callback to the GUI creator
+				const gui = createGUI2(handleGUIChange);
+				videoObj = video_plane(scene, gui);
+
+				//setup a hidden canvas for reading video pixels
+				videoCanvas = document.createElement('canvas');
+				videoCtx = videoCanvas.getContext('2d', { willReadFrequently: true });
+
+				renderer = new THREE.WebGLRenderer( { antialias: true } );
+				renderer.setPixelRatio( window.devicePixelRatio );
+                renderer.setSize( window.innerWidth, window.innerHeight );
+                
+                document.body.appendChild( renderer.domElement );
+                
+				//controls
+				controls = new OrbitControls( camera, renderer.domElement );
+
+				controls.enableDamping = true; //an animation loop is required when either damping or auto-rotation are enabled
+				controls.dampingFactor = 0.05;
+
+				controls.screenSpacePanning = true;
+
+				controls.minDistance = 1;
+				controls.maxDistance = 50;
+
+				window.addEventListener( 'resize', onWindowResize, false );
+
+			}
+
+			function onWindowResize() {
+
+				camera.aspect = window.innerWidth / window.innerHeight;
+				camera.updateProjectionMatrix();
+
+				renderer.setSize( window.innerWidth, window.innerHeight );
+
+			}
+
+			function animate() {
+				requestAnimationFrame(animate);
+				
+				if (currentSource === 1) {
+					updateVisualization(); //update points every frame for video
+				}
+
+				controls.update();
+				renderer.render(scene, camera);
+			}
+
+			function render() {
+
+				renderer.render( scene, camera );
+
+			}
+
+			function updateVisualization() {
+				let data, width, height, texture;
+
+				if (currentSource === 1) { // VIDEO
+					const v = videoObj.video;
+					if (v.readyState < 2) return;
+
+					//downsample
+					videoCanvas.width = v.videoWidth / 4; 
+					videoCanvas.height = v.videoHeight / 4;
+					videoCtx.drawImage(v, 0, 0, videoCanvas.width, videoCanvas.height);
+					
+					data = videoCtx.getImageData(0, 0, videoCanvas.width, videoCanvas.height).data;
+					texture = new THREE.CanvasTexture(videoCanvas); //update the texture with the new video frame
+					width = videoCanvas.width;
+					height = videoCanvas.height;
+				} else { // IMAGE
+					if (!imageData.pixelData) return;
+					data = imageData.pixelData;
+					texture = texture_img; //use the already loaded image texture
+					width = imageData.width;
+					height = imageData.height;
+				}
+
+				//cleanup
+				if (elevationPlane) {
+					scene.remove(elevationPlane);
+					elevationPlane.geometry.dispose();
+					elevationPlane.material.dispose();
+				}
+
+				//draw
+				const mapping = [elevation_RGB, elevation_HSV, elevation_CIEXYZ, elevation_CIExyY, elevation_CIELAB, elevation_CIELCH];
+				elevationPlane = mapping[currentMode](scene, width, height, data, texture, currentChannel);
+			}
+
+			function handleGUIChange(mode, channel, source) {
+				currentMode = mode;
+				currentChannel = channel;
+				currentSource = source;
+
+				if (source === 1) { // VIDEO MODE
+					plane.visible = false;          //hide the Image plane
+					videoObj.plane.visible = true;  //show the Video plane
+					videoObj.folder.show();         //show video GUI controls
+					videoObj.video.play();
+				} else { // IMAGE MODE
+					plane.visible = true;
+					videoObj.plane.visible = false;
+					videoObj.folder.hide();
+					videoObj.video.pause();
+				}
+				
+				updateVisualization();
+			}
+
+		</script>
+
+	</body>
+</html>
